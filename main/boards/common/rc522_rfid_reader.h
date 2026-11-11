@@ -39,6 +39,7 @@ private:
 
     bool DetectVersion();
     bool SoftReset();
+    void SelfTest();
     void AntennaOn();
     void SetupIrq();
     static void IrqIsrHandler(void* arg);

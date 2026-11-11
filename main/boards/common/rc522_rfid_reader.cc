@@ -54,8 +54,10 @@ constexpr uint8_t kIrqErr = 0x02;
 constexpr uint8_t kIrqRx = 0x20;
 constexpr uint8_t kIrqIdle = 0x10;
 
-// ErrorReg bits: protocol, parity, CRC, collision, buffer overflow, write.
-constexpr uint8_t kErrorMask = 0x1B;
+// ErrorReg bits: 0 ProtocolErr, 1 ParityErr, 2 CRCErr, 3 CollErr,
+// 4 BufferOvfl, 7 WrErr. CollErr is expected while more than one card answers
+// at once, so it is checked separately instead of failing every transceive.
+constexpr uint8_t kErrorMask = 0x97;
 
 constexpr uint8_t kCommandWaitMask = kIrqRx | kIrqIdle | kIrqTimer | kIrqErr;
 constexpr int64_t kCommandTimeoutUs = 50 * 1000;
@@ -187,6 +189,7 @@ bool Rc522RfidReader::Initialize() {
 
     ready_ = true;
     ESP_LOGI(TAG, "MFRC522 ready (SPI %d MHz)", static_cast<int>(clock_hz_ / 1000000));
+    SelfTest();
     return true;
 }
 
@@ -296,6 +299,72 @@ bool Rc522RfidReader::ReadCard(std::string& uid) {
     return true;
 }
 
+// Bring-up self-test. Runs once after the antenna is on and reports whether
+// the chip can actually hear a tag, independent of the polling path. Each
+// attempt logs the raw ComIrq/Error/FIFO state so a failure says whether the
+// card answered at all, answered badly, or never saw the field.
+//
+// On success the card is driven through Select and Halt so it ends in the
+// HALT state, which is exactly where a card sits when the polling loop starts.
+// Leaving it in ACTIVE or READY would make the first poll fail: HLTA is only
+// accepted from ACTIVE, and a card left in READY stops answering WUPA.
+void Rc522RfidReader::SelfTest() {
+    ESP_LOGI(TAG, "RF self-test: version 0x%02X, TxControl 0x%02X, RFCfg 0x%02X, "
+                  "TxASK 0x%02X, Mode 0x%02X",
+             ReadRegister(kVersionReg), ReadRegister(kTxControlReg), ReadRegister(kRFCfgReg),
+             ReadRegister(kTxASKReg), ReadRegister(kModeReg));
+
+    static constexpr int kAttempts = 3;
+    static constexpr int kAttemptIntervalMs = 400;
+
+    for (int attempt = 0; attempt < kAttempts; ++attempt) {
+        uint16_t atqa = 0;
+        if (RequestA(atqa)) {
+            ESP_LOGI(TAG, "RF self-test PASS on attempt %d: ATQA 0x%04X", attempt + 1, atqa);
+
+            // Complete the ISO14443A activation so the card is left halted
+            // rather than mid-handshake.
+            uint8_t buffer[5] = {};
+            uint8_t length = 0;
+            if (Anticoll(kPiccAnticoll, buffer, length)) {
+                if (buffer[0] == kCascadeTag) {
+                    Select(kPiccAnticoll, buffer, 4);
+                    uint8_t level2[5] = {};
+                    if (Anticoll(kPiccCascadeLevel2, level2, length)) {
+                        Select(kPiccCascadeLevel2, level2, 4);
+                    }
+                } else {
+                    Select(kPiccSelect, buffer, 4);
+                }
+            }
+            Halt();
+            return;
+        }
+
+        uint8_t irq = ReadRegister(kComIrqReg);
+        uint8_t error = ReadRegister(kErrorReg);
+        uint8_t fifo_level = ReadRegister(kFifoLevelReg);
+        ESP_LOGW(TAG,
+                 "RF self-test attempt %d/%d: no answer (ComIrq 0x%02X Error 0x%02X "
+                 "FifoLevel 0x%02X)",
+                 attempt + 1, kAttempts, irq, error, fifo_level);
+
+        if ((error & kErrorMask) != 0) {
+            ESP_LOGW(TAG, "RF self-test: receiver reported an error, check antenna and supply");
+        }
+        if (attempt + 1 < kAttempts) {
+            vTaskDelay(pdMS_TO_TICKS(kAttemptIntervalMs));
+        }
+    }
+
+    ESP_LOGW(TAG,
+             "RF self-test FAIL: no 13.56 MHz ISO14443A tag answered in %d attempts. "
+             "Check that the tag is 13.56 MHz (not a 125 kHz EM4100 fob), that the module has a "
+             "solid 3.3 V supply with 100 uF + 100 nF across 3.3 V/GND, and that the antenna "
+             "coil is not shorted or sitting on metal.",
+             kAttempts);
+}
+
 bool Rc522RfidReader::DetectVersion() {
     uint8_t version = ReadRegister(kVersionReg);
     if (!IsValidVersion(version)) {
@@ -371,9 +440,10 @@ bool Rc522RfidReader::RequestA(uint16_t& atqa) {
         WriteRegister(kComIEnReg, com_ien_value_);
         WriteRegister(kComIrqReg, 0x7F);
         WriteRegister(kFifoLevelReg, 0x80);
-        // Keep the bits received after a collision (datasheet recommendation
-        // outside bitwise anticollision).
-        SetRegisterBitMask(kCollReg, 0x80);
+        // ValuesAfterColl must be 0 outside bitwise anticollision: with it set
+        // the receiver keeps only the bits after a collision, which corrupts
+        // the frame whenever more than one card answers.
+        ClearRegisterBitMask(kCollReg, 0x80);
         WriteRegister(kFifoDataReg, command);
         WriteRegister(kBitFramingReg, 0x07);
 
@@ -409,6 +479,7 @@ bool Rc522RfidReader::Anticoll(uint8_t sel_code, uint8_t* buffer, uint8_t& lengt
     WriteRegister(kComIEnReg, com_ien_value_);
     WriteRegister(kComIrqReg, 0x7F);
     WriteRegister(kFifoLevelReg, 0x80);
+    ClearRegisterBitMask(kCollReg, 0x80);
 
     const uint8_t frame[] = {sel_code, kPiccNvbAnticoll};
     WriteFifo(frame, sizeof(frame));
@@ -519,15 +590,22 @@ void Rc522RfidReader::ReadFifo(uint8_t* data, size_t length) {
     if (length > 64) {
         length = 64;
     }
-    uint8_t tx_buffer[65] = {};
-    uint8_t rx_buffer[65] = {};
-    tx_buffer[0] = static_cast<uint8_t>(((kFifoDataReg << 1) & 0x7E) | 0x80);
-    spi_transaction_t transaction = {};
-    transaction.length = (length + 1) * 8;
-    transaction.tx_buffer = tx_buffer;
-    transaction.rx_buffer = rx_buffer;
-    if (spi_device_polling_transmit(device_, &transaction) == ESP_OK) {
-        std::memcpy(data, &rx_buffer[1], length);
+    // One FIFO byte per transaction. A multi-byte burst read on this board
+    // returns only the first byte and zeroes the rest, at every clock from
+    // 100 kHz to 4 MHz, with and without DMA, and for ordinary register
+    // bursts too. Byte-wise reads are correct, and at 4 MHz the extra
+    // transactions cost microseconds against a 25 ms RF timeout.
+    for (size_t i = 0; i < length; ++i) {
+        uint8_t tx_buffer[2] = {static_cast<uint8_t>(((kFifoDataReg << 1) & 0x7E) | 0x80), 0x00};
+        uint8_t rx_buffer[2] = {};
+        spi_transaction_t transaction = {};
+        transaction.length = sizeof(tx_buffer) * 8;
+        transaction.tx_buffer = tx_buffer;
+        transaction.rx_buffer = rx_buffer;
+        if (spi_device_polling_transmit(device_, &transaction) != ESP_OK) {
+            return;
+        }
+        data[i] = rx_buffer[1];
     }
 }
 

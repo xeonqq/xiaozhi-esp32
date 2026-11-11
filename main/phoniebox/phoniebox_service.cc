@@ -85,21 +85,36 @@ void PhonieboxService::Initialize() {
 
 void PhonieboxService::StartRfidTask() {
     if (rfid_ == nullptr || !rfid_->IsReady()) {
+        ESP_LOGW(TAG, "RFID task not started (reader %s)",
+                 rfid_ == nullptr ? "absent" : "not ready");
         return;
     }
 
-    xTaskCreate(
+    BaseType_t created = xTaskCreate(
         [](void* context) {
             auto* service = static_cast<PhonieboxService*>(context);
+            ESP_LOGI(TAG, "RFID task started");
             std::string uid;
+            bool first_poll = true;
             while (true) {
-                if (service->rfid_->ReadCard(uid)) {
+                bool detected = service->rfid_->ReadCard(uid);
+                if (first_poll) {
+                    first_poll = false;
+                    ESP_LOGI(TAG, "RFID first poll: detected=%d uid=%s", detected ? 1 : 0,
+                             uid.empty() ? "(none)" : uid.c_str());
+                }
+                if (detected) {
                     service->HandleCardScanned(uid);
                 }
                 vTaskDelay(pdMS_TO_TICKS(80));
             }
         },
         "phoniebox_rfid", 4096, this, 3, nullptr);
+    if (created != pdPASS) {
+        ESP_LOGE(TAG, "Failed to create RFID task: %d", static_cast<int>(created));
+    } else {
+        ESP_LOGI(TAG, "RFID task created");
+    }
 }
 
 void PhonieboxService::HandleCardScanned(const std::string& uid) {
