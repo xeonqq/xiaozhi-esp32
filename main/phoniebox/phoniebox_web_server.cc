@@ -52,6 +52,10 @@ bool PhonieboxWebServer::Start() {
     // separate port lets both servers coexist when the device enters config
     // mode (the portal starts its own HTTP server on port 80).
     config.server_port = 8080;
+    // Keep the HTTP control socket away from the Wi-Fi captive portal, which
+    // uses HTTPD_DEFAULT_CONFIG()'s control port. Without this the Phoniebox
+    // server fails to start while the configuration portal is running.
+    config.ctrl_port = 32769;
     config.max_uri_handlers = 16;
     config.stack_size = 8192;
     config.lru_purge_enable = true;

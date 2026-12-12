@@ -11,6 +11,7 @@
 #include <memory>
 
 #include "audio_service.h"
+#include "esp_audio_dec_default.h"
 #include "esp_audio_simple_dec.h"
 #include "esp_audio_simple_dec_default.h"
 
@@ -96,7 +97,14 @@ bool MusicPlayer::Start() {
 
     esp_audio_err_t ret = esp_audio_simple_dec_register_default();
     if (ret != ESP_AUDIO_ERR_OK) {
-        ESP_LOGE(TAG, "Failed to register audio decoders: %d", ret);
+        ESP_LOGE(TAG, "Failed to register simple audio decoders: %d", ret);
+        return false;
+    }
+    // The simple decoders only parse the container (WAV/M4A/TS/OGG); the
+    // underlying MP3/AAC/FLAC/... codecs still have to be registered.
+    ret = esp_audio_dec_register_default();
+    if (ret != ESP_AUDIO_ERR_OK) {
+        ESP_LOGE(TAG, "Failed to register audio codecs: %d", ret);
         return false;
     }
 
