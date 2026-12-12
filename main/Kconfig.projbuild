@@ -450,6 +450,14 @@ choice BOARD_TYPE
             SPI bus, MAX98357A output and INMP441 input use I2S, and an
             optional OLED shows status. Includes the RFID music player and
             its web interface.
+    config BOARD_TYPE_PHONIEBOX_ESP32S3
+        bool "Phoniebox ESP32-S3 (RC522 + SD card + MAX98357A)"
+        depends on IDF_TARGET_ESP32S3
+        help
+            ESP32-S3 Phoniebox with an S3-safe pin map: MFRC522 RFID reader and
+            SD card share one SPI bus, MAX98357A output and INMP441 input use
+            I2S, and an optional OLED shows status. Includes the RFID music
+            player and its web interface.
     config BOARD_TYPE_QUANDONG_S3_DEV_2_8_LCD
         bool "Quandong ESP32-S3 2.8-inch SPI LCD (全动 2.8寸)"
         depends on IDF_TARGET_ESP32S3
@@ -691,7 +699,7 @@ endchoice
 
 config PHONIEBOX_ENABLED
     bool "Enable Phoniebox RFID music player and web interface"
-    default y if BOARD_TYPE_ESP32_PHONIEBOX
+    default y if BOARD_TYPE_ESP32_PHONIEBOX || BOARD_TYPE_PHONIEBOX_ESP32S3
     help
         Play music from the SD card when a registered RFID tag is presented,
         and expose a small web interface for managing tag assignments and
@@ -700,7 +708,7 @@ config PHONIEBOX_ENABLED
 
 config PHONIEBOX_RC522_RX_GAIN
     int "Phoniebox: MFRC522/RC522 receiver gain (0-7)"
-    depends on BOARD_TYPE_ESP32_PHONIEBOX
+    depends on BOARD_TYPE_ESP32_PHONIEBOX || BOARD_TYPE_PHONIEBOX_ESP32S3
     range 0 7
     default 4
     help
@@ -830,7 +838,7 @@ choice WK_ESP32S3_DEV_DISPLAY_TYPE
 endchoice
 
 choice DISPLAY_OLED_TYPE
-    depends on BOARD_TYPE_BREAD_COMPACT_WIFI || BOARD_TYPE_BREAD_COMPACT_ML307 || BOARD_TYPE_BREAD_COMPACT_NT26 || BOARD_TYPE_BREAD_COMPACT_ESP32 || BOARD_TYPE_ESP32_PHONIEBOX || BOARD_TYPE_HU_087 || (BOARD_TYPE_WK_ESP32S3_DEV && WK_ESP32S3_DEV_DISPLAY_OLED)
+    depends on BOARD_TYPE_BREAD_COMPACT_WIFI || BOARD_TYPE_BREAD_COMPACT_ML307 || BOARD_TYPE_BREAD_COMPACT_NT26 || BOARD_TYPE_BREAD_COMPACT_ESP32 || BOARD_TYPE_ESP32_PHONIEBOX || BOARD_TYPE_PHONIEBOX_ESP32S3 || BOARD_TYPE_HU_087 || (BOARD_TYPE_WK_ESP32S3_DEV && WK_ESP32S3_DEV_DISPLAY_OLED)
     prompt "OLED Type"
     default OLED_SSD1306_128X32
     help
